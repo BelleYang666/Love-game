@@ -298,35 +298,38 @@
 <script>
 "use strict";
 
-// ===================== PeerJS 多 CDN 加载（国内优先） =====================
-if(typeof window!=="undefined"){
-  window.__peerStatus="loading";
-  (function(){
-    const urls=[
-      "https://cdn.bootcdn.net/ajax/libs/peerjs/1.5.4/peerjs.min.js",
-      "https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js",
-      "https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"
-    ];
-    let i=0;
-    function next(){
-      if(i>=urls.length){ window.__peerStatus="failed"; return; }
-      const s=document.createElement("script");
-      s.src=urls[i++]; s.async=true;
-      s.onload=function(){ if(window.Peer){ window.__peerStatus="ready"; } else { next(); } };
-      s.onerror=function(){ next(); };
-      (document.head||document.body).appendChild(s);
-    }
-    next();
-  })();
-}
-
 // ===================== 全局状态 =====================
-const me = { role: null, index: null, code: null, peer: null, conn: null, inRoom: false };
+const me = { role: null, index: null, code: null, inRoom: false, joinedConfirmed: false };
 let G = null;                 // 公共对局状态（房主权威；客人端为收到的快照）
 const H = { self: [null, null], guess: [null, null] }; // 仅房主本地保存的隐藏分数
 const ui = { pendingValue: null, rolling: false, diceShown: null, submitted: false };
 const draft = { name: "", level: 2, code: "", avatar: "🦊" };
 let screen = "splash";
+
+// ===================== 消息中转（MQTT over WebSocket，静态托管也能稳定联机） =====================
+const MQTT_BROKERS = ["wss://broker.emqx.io:8084/mqtt", "wss://broker-cn.emqx.io:8084/mqtt"];
+let mqttClient = null;
+let mqttCb = null;
+let currentSub = null;
+let hbTimer = null, watchTimer = null;
+let lastPeerSeen = 0;
+
+if(typeof window !== "undefined"){
+  window.__mqttStatus = "loading";
+  (function loadMqtt(i){
+    const urls = [
+      "https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js",
+      "https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js",
+      "https://cdn.bootcdn.net/ajax/libs/mqtt/5.10.1/mqtt.min.js"
+    ];
+    if(i >= urls.length){ window.__mqttStatus = "failed"; return; }
+    const s = document.createElement("script");
+    s.src = urls[i]; s.async = true;
+    s.onload = function(){ if(window.mqtt){ window.__mqttStatus = "ready"; } else { loadMqtt(i + 1); } };
+    s.onerror = function(){ loadMqtt(i + 1); };
+    (document.head || document.body).appendChild(s);
+  })(0);
+}
 
 const GAMEPLAY = ["roll","speak","rateSelf","guessOther","reveal","roundEnd","settle","dare","end"];
 const TYPE_LABEL = { love: "爱意", deeptalk: "深聊" };
@@ -413,10 +416,6 @@ function toast(msg){
   clearTimeout(toast._t); toast._t=setTimeout(()=>t.classList.remove("show"),2800);
 }
 function pName(i){ return G ? G.players[i].name : (i===0?"小狐狸":"小乌鸦"); }
-function peerMsg(){
-  const st = (typeof window!=="undefined" && window.__peerStatus) || "loading";
-  return st==="failed" ? "联机组件加载失败，请检查网络后刷新" : "联机组件加载中，请稍候再点";
-}
 
 // ===================== 音效（合成，无音频文件） =====================
 let AC=null;
@@ -496,53 +495,106 @@ function freshState(code,hostName,hostLevel,hostAvatar){
 // ===================== 房主：连接管理 =====================
 function createHost(name, level){
   draft.name=name; draft.level=level;
-  tryCreateHost();
-}
-function tryCreateHost(){
-  const code=String(Math.floor(10000+Math.random()*90000));
-  draft.code=code;
-  const peer=new Peer("cpl5-"+code, { debug:1 });
-  peer.on("open", ()=>{
-    me.peer=peer; me.role="host"; me.index=0; me.code=code; me.inRoom=true;
+  if(typeof mqtt==="undefined"){ toast(mqttMsg()); return; }
+  ensureBroker(()=>{
+    const code=String(Math.floor(10000+Math.random()*90000));
+    draft.code=code;
+    me.role="host"; me.index=0; me.code=code; me.inRoom=true;
     G=freshState(code, draft.name, draft.level, draft.avatar);
+    subscribeTopic("lovegame/"+code+"/host");
     render(); sfxJoin();
+    startHeartbeat();
   });
-  peer.on("connection", (conn)=>{
-    if(me.conn){ conn.on("open",()=>conn.send(JSON.stringify({t:"reject"}))); return; }
-    me.conn=conn; me.connected=true;
-    if(G) G.players[1].connected=true;
-    conn.on("open", ()=>{ broadcast(); render(); });
-    conn.on("data", data=>{ let m; try{ m=JSON.parse(data); }catch(e){ return; } onHostMessage(m); });
-    conn.on("close", ()=>onPeerLeave());
-    conn.on("error", ()=>onPeerLeave());
-  });
-  peer.on("error", err=>{
-    if(err && err.type==="unavailable-id"){ peer.destroy(); tryCreateHost(); }
-    else if(err && err.type!=="peer-unavailable"){ toast("联机服务出错，请检查网络"); }
-  });
-  peer.on("disconnected", ()=>{ try{ peer.reconnect(); }catch(e){} });
 }
 
 function joinRoom(code, name, level){
   draft.name=name; draft.level=level; draft.code=code;
-  const peer=new Peer();
-  peer.on("open", ()=>{
-    me.peer=peer; me.role="guest"; me.index=1; me.code=code; me.inRoom=true;
-    const conn=peer.connect("cpl5-"+code, { reliable:true });
-    me.conn=conn;
-    conn.on("open", ()=>{
-      conn.send(JSON.stringify({ t:"hello", name:draft.name, levelCap:draft.level, avatar:draft.avatar }));
-      render(); sfxJoin();
-    });
-    conn.on("data", data=>{ let m; try{ m=JSON.parse(data); }catch(e){ return; } onGuestMessage(m); });
-    conn.on("close", ()=>onPeerLeave());
-    conn.on("error", ()=>{ toast("连接已断开，请重试"); render(); });
+  if(typeof mqtt==="undefined"){ toast(mqttMsg()); return; }
+  ensureBroker(()=>{
+    me.role="guest"; me.index=1; me.code=code; me.inRoom=true; me.joinedConfirmed=false;
+    subscribeTopic("lovegame/"+code+"/guest");
+    me.joinTimer=setTimeout(()=>{
+      if(!me.joinedConfirmed){ toast("找不到该房间，请确认房间码"); cleanupPeer(); render(); }
+    }, 7000);
+    publish("lovegame/"+code+"/host", { t:"hello", name:draft.name, levelCap:draft.level, avatar:draft.avatar });
+    render(); sfxJoin();
+    startHeartbeat();
   });
-  peer.on("error", err=>{
-    if(err && err.type==="peer-unavailable"){ toast("找不到这个房间，请确认房间码"); cleanupPeer(); render(); }
-    else if(err && err.type!=="unavailable-id"){ toast("联机服务出错，请检查网络"); }
+}
+
+function mqttMsg(){
+  const st = (typeof window!=="undefined" && window.__mqttStatus) || "loading";
+  return st==="failed" ? "消息组件加载失败，请检查网络后刷新" : "消息组件加载中，请稍候再点";
+}
+
+function ensureBroker(cb){
+  if(mqttClient && mqttClient.connected){ cb(); return; }
+  mqttCb = cb;
+  if(mqttClient) return; // 正在连接，回调已暂存
+  connectBroker(0);
+}
+
+function connectBroker(i){
+  if(i >= MQTT_BROKERS.length){ toast("无法连接消息服务器，请检查网络后重试"); mqttCb=null; return; }
+  const c = mqtt.connect(MQTT_BROKERS[i], {
+    clientId: "cpl-" + Math.random().toString(36).slice(2, 10),
+    keepalive: 30,
+    reconnectPeriod: 1000,
+    resubscribe: true,
+    clean: true,
+    connectTimeout: 7000
   });
-  peer.on("disconnected", ()=>{ try{ peer.reconnect(); }catch(e){} });
+  mqttClient = c;
+  const failTimer = setTimeout(()=>{
+    if(!c.connected){ try{ c.end(true); }catch(e){} connectBroker(i + 1); }
+  }, 8000);
+  c.on("connect", ()=>{
+    clearTimeout(failTimer);
+    const cb = mqttCb; mqttCb = null;
+    if(cb) cb();
+  });
+  c.on("message", (topic, payload)=>{
+    let m; try{ m = JSON.parse(payload.toString()); }catch(e){ return; }
+    if(!me.inRoom || topic !== currentSub) return;
+    lastPeerSeen = Date.now();
+    if(m.t === "ping") return;
+    if(me.role === "host") onHostMessage(m);
+    else if(me.role === "guest") onGuestMessage(m);
+  });
+  c.on("close", ()=>{ if(me.inRoom) toast("网络波动，正在自动重连…"); });
+}
+
+function subscribeTopic(topic){
+  if(currentSub && mqttClient){ try{ mqttClient.unsubscribe(currentSub); }catch(e){} }
+  currentSub = topic;
+  mqttClient.subscribe(topic, { qos: 1 }, (err)=>{
+    if(err) toast("订阅失败，请重试");
+  });
+}
+
+function publish(topic, obj){
+  if(mqttClient && mqttClient.connected){
+    mqttClient.publish(topic, JSON.stringify(obj), { qos: 1 });
+  }
+}
+
+function peerTopic(){ return "lovegame/" + me.code + "/" + (me.role === "host" ? "guest" : "host"); }
+
+function startHeartbeat(){
+  stopHeartbeat();
+  lastPeerSeen = Date.now();
+  hbTimer = setInterval(()=> publish(peerTopic(), { t: "ping" }), 5000);
+  watchTimer = setInterval(()=>{
+    if(me.inRoom && Date.now() - lastPeerSeen > 16000){
+      if(me.role === "host" && G){ G.players[1].connected=false; G.players[1].ready=false; toast("对方已断开连接"); render(); }
+      else if(me.role === "guest"){ toast("与房主的连接已断开"); cleanupPeer(); render(); }
+    }
+  }, 5000);
+}
+
+function stopHeartbeat(){
+  if(hbTimer){ clearInterval(hbTimer); hbTimer=null; }
+  if(watchTimer){ clearInterval(watchTimer); watchTimer=null; }
 }
 
 function onHostMessage(m){
@@ -566,29 +618,27 @@ function onHostMessage(m){
 }
 
 function onGuestMessage(m){
-  if(m.t==="reject"){ toast("房间已满，无法加入"); cleanupPeer(); render(); return; }
-  if(m.t==="state"){ G=m.state; ui.submitted=false; render(); }
-  if(m.t==="hostLeft"){ toast("房主已退出，对局结束"); cleanupPeer(); render(); }
+  if(m.t==="state"){ G=m.state; ui.submitted=false; me.joinedConfirmed=true; render(); }
+  if(m.t==="bye"){ toast("房主已退出对局"); cleanupPeer(); render(); }
 }
 
 function broadcast(){
-  if(me.role==="host" && me.conn && me.conn.open) me.conn.send(JSON.stringify({ t:"state", state:clone(G) }));
-}
-
-function onPeerLeave(){
-  if(me.role==="host" && G){ G.players[1].connected=false; G.players[1].ready=false; toast("对方已断开连接"); render(); }
-  if(me.role==="guest"){ toast("与房主的连接已断开"); cleanupPeer(); render(); }
+  if(me.role==="host" && me.inRoom){
+    publish("lovegame/"+me.code+"/guest", { t:"state", state:clone(G) });
+  }
 }
 
 function cleanupPeer(){
-  try{ if(me.conn){ me.conn.close(); } }catch(e){}
-  try{ if(me.peer){ me.peer.destroy(); } }catch(e){}
-  me.peer=null; me.conn=null; me.role=null; me.index=null; me.code=null; me.inRoom=false;
+  stopHeartbeat();
+  if(me.joinTimer){ clearTimeout(me.joinTimer); me.joinTimer=null; }
+  if(currentSub && mqttClient){ try{ mqttClient.unsubscribe(currentSub); }catch(e){} }
+  currentSub=null;
+  me.role=null; me.index=null; me.code=null; me.inRoom=false; me.joinedConfirmed=false;
   G=null; ui.pendingValue=null; ui.rolling=false; ui.submitted=false;
 }
 
 function leaveRoom(notify){
-  if(me.conn && notify){ try{ me.conn.send(JSON.stringify({ t:"bye" })); }catch(e){} }
+  if(notify && me.inRoom){ publish(peerTopic(), { t:"bye" }); }
   cleanupPeer();
   document.getElementById("menuPanel").classList.remove("open");
   closeAllOverlays();
@@ -759,7 +809,7 @@ function swapDare(){
 // ===================== 客户端：动作分发 =====================
 function sendAction(action, value){
   if(me.role==="host"){ hostAction(action, value, 0); broadcast(); render(); }
-  else if(me.conn && me.conn.open){ me.conn.send(JSON.stringify({ t:"action", action, value })); }
+  else if(me.role==="guest" && me.inRoom){ publish("lovegame/"+me.code+"/host", { t:"action", action, value }); }
 }
 
 function handleAction(action, el){
@@ -773,7 +823,7 @@ function handleAction(action, el){
     case "selectScore": ui.pendingValue=Number(el.dataset.value); render(); break;
     case "createRoom": {
       const name=(document.getElementById("nameInput")?.value||"").trim()||"小狐狸";
-      if(typeof Peer==="undefined"){ toast(peerMsg()); return; }
+      if(typeof mqtt==="undefined"){ toast(mqttMsg()); return; }
       createHost(name, draft.level);
       break;
     }
@@ -781,7 +831,7 @@ function handleAction(action, el){
       const code=(document.getElementById("codeInput")?.value||"").trim();
       const name=(document.getElementById("nameInput")?.value||"").trim()||"小乌鸦";
       if(!/^\d{5}$/.test(code)){ toast("请输入 5 位数字房间码"); return; }
-      if(typeof Peer==="undefined"){ toast(peerMsg()); return; }
+      if(typeof mqtt==="undefined"){ toast(mqttMsg()); return; }
       joinRoom(code, name, draft.level);
       break;
     }
@@ -796,9 +846,9 @@ function handleAction(action, el){
       if(me.role==="host"){
         G.players[0].name=name; G.players[0].levelCap=draft.level; G.players[0].avatar=draft.avatar; G.players[0].ready=true;
         maybeStart(); broadcast(); render();
-      }else if(me.conn && me.conn.open){
+      }else if(me.inRoom){
         draft.name=name;
-        me.conn.send(JSON.stringify({ t:"ready", ready:true, name, levelCap:draft.level, avatar:draft.avatar }));
+        publish("lovegame/"+me.code+"/host", { t:"ready", ready:true, name, levelCap:draft.level, avatar:draft.avatar });
         render();
       }
       break;

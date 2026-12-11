@@ -32,6 +32,9 @@
   .tb-score{font-size:13px;font-weight:800;letter-spacing:.5px;white-space:nowrap;}
   .menu-btn{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;border:1px solid var(--card-line);background:rgba(255,255,255,.06);color:var(--ink);cursor:pointer;flex-shrink:0;}
   .menu-btn svg{width:16px;height:16px;}
+  .music-btn .mi-off{display:none;}
+  .music-btn.off .mi-on{display:none;}
+  .music-btn.off .mi-off{display:block;}
   .menu-panel{position:absolute;top:56px;right:14px;z-index:40;width:190px;background:rgba(24,19,51,.97);border:1px solid var(--card-line);border-radius:16px;padding:6px;box-shadow:0 18px 44px rgba(0,0,0,.45);display:none;animation:drop .18s ease both;}
   .menu-panel.open{display:block;}
   @keyframes drop{from{opacity:0;transform:translateY(-6px);}to{opacity:1;transform:translateY(0);}}
@@ -249,6 +252,7 @@
 </style>
 </head>
 <body>
+  <audio id="bgm" src="bgm.mp3" loop preload="auto"></audio>
   <div id="stars"></div>
   <div id="errorBox"></div>
   <div class="shell">
@@ -257,6 +261,10 @@
       <div class="tb-mid" id="tbMid"></div>
       <div class="tb-right">
         <span class="tb-score" id="tbScore"></span>
+        <button class="menu-btn music-btn" id="musicBtn" data-action="toggleMusic" aria-label="音乐开关">
+          <svg class="mi-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+          <svg class="mi-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/><path d="M3 3l18 18"/></svg>
+        </button>
         <button class="menu-btn" data-action="menuToggle" aria-label="菜单">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 7h14M5 12h14M5 17h14"/></svg>
         </button>
@@ -304,9 +312,10 @@
 const me = { role: null, index: null, code: null, inRoom: false, joinedConfirmed: false };
 let G = null;                 // 公共对局状态（房主权威；客人端为收到的快照）
 const H = { self: [null, null], guess: [null, null] }; // 仅房主本地保存的隐藏分数
-const ui = { pendingValue: null, rolling: false, diceShown: null, submitted: false };
+const ui = { pendingSelf: null, pendingGuess: null, rolling: false, diceShown: null, submitted: false };
 const draft = { name: "", level: 2, code: "", avatar: "🦊" };
 let screen = "splash";
+let musicOn = true;
 
 // ===================== 消息中转（MQTT over WebSocket，静态托管也能稳定联机） =====================
 const MQTT_BROKERS = ["wss://broker.emqx.io:8084/mqtt", "wss://broker-cn.emqx.io:8084/mqtt"];
@@ -333,7 +342,7 @@ if(typeof window !== "undefined"){
   })(0);
 }
 
-const GAMEPLAY = ["roll","speak","rateSelf","guessOther","reveal","roundEnd","settle","dare","end"];
+const GAMEPLAY = ["roll","speak","scoring","reveal","roundEnd","settle","dare","end"];
 const TYPE_LABEL = { love: "爱意", deeptalk: "深聊" };
 const TYPE_CN = { physical: "肢体", verbal: "言语", roleplay: "情境" };
 const LEVEL_CN = { 1: "轻松", 2: "暧昧", 3: "私密" };
@@ -341,7 +350,7 @@ const AVATARS = ['🦊','🐦‍⬛','🐱','🐶','🐰','🐻','🐼','🐨','
 
 function inGame(){ return !!G && GAMEPLAY.includes(G.phase); }
 function askerIdx(){ return (G.round - 1) % 2; }
-function canEvaluate(){ return G && ["rateSelf","guessOther","reveal","roundEnd"].includes(G.phase); }
+function canEvaluate(){ return G && ["scoring","reveal","roundEnd"].includes(G.phase); }
 
 // ===================== 数据校验 =====================
 function validateData(){
@@ -441,6 +450,22 @@ function sfxDice(){ for(let i=0;i<6;i++) tone(280+Math.random()*520,0.05,"square
 function sfxReveal(){ tone(523,0.14,"sine",0.1); tone(784,0.22,"sine",0.1,0.12); }
 function sfxWin(){ tone(523,0.12,"sine",0.1); tone(659,0.12,"sine",0.1,0.1); tone(784,0.24,"sine",0.1,0.2); }
 function sfxJoin(){ tone(660,0.1,"sine",0.1); tone(880,0.18,"sine",0.1,0.1); }
+
+// ===================== 背景音乐（bgm.mp3，放同目录即可） =====================
+function bgmEl(){ return document.getElementById("bgm"); }
+function applyMusic(){
+  const el=bgmEl(); if(!el) return;
+  if(el) el.volume=0.35;
+  if(musicOn){ const p=el.play(); if(p && p.catch) p.catch(()=>{}); }
+  else el.pause();
+  const btn=document.getElementById("musicBtn");
+  if(btn) btn.classList.toggle("off", !musicOn);
+}
+function toggleMusic(){
+  musicOn=!musicOn;
+  applyMusic();
+  toast(musicOn ? "背景音乐已开启" : "背景音乐已关闭");
+}
 
 // ===================== 星星 =====================
 function buildStars(){
@@ -637,7 +662,7 @@ function cleanupPeer(){
   if(currentSub && mqttClient){ try{ mqttClient.unsubscribe(currentSub); }catch(e){} }
   currentSub=null;
   me.role=null; me.index=null; me.code=null; me.inRoom=false; me.joinedConfirmed=false;
-  G=null; ui.pendingValue=null; ui.rolling=false; ui.submitted=false;
+  G=null; ui.pendingSelf=null; ui.pendingGuess=null; ui.rolling=false; ui.submitted=false;
 }
 
 function leaveRoom(notify){
@@ -698,26 +723,22 @@ function hostAction(action, value, sender){
       if(G.speakDone[0] && G.speakDone[1]){
         G.roundData.selfDone=[false,false];
         G.roundData.guessDone=[false,false];
-        G.phase="rateSelf";
+        G.phase="scoring";
       }
       break;
-    case "submitSelf":
-      if(G.phase!=="rateSelf" || G.roundData.selfDone[idx]) return;
-      H.self[idx]=value; G.roundData.selfDone[idx]=true;
-      if(G.roundData.selfDone[0] && G.roundData.selfDone[1]){
-        G.roundData.guessDone=[false,false];
-        G.phase="guessOther";
-      }
-      break;
-    case "submitGuess":
-      if(G.phase!=="guessOther" || G.roundData.guessDone[idx]) return;
-      H.guess[idx]=value; G.roundData.guessDone[idx]=true;
-      if(G.roundData.guessDone[0] && G.roundData.guessDone[1]) doReveal();
+    case "submitScores":
+      if(G.phase!=="scoring" || G.roundData.selfDone[idx]) return;
+      if(!value || value.self==null || value.guess==null) return;
+      H.self[idx]=Number(value.self);
+      H.guess[idx]=Number(value.guess);
+      G.roundData.selfDone[idx]=true;
+      G.roundData.guessDone[idx]=true;
+      if(G.roundData.selfDone[0] && G.roundData.selfDone[1]) doReveal();
       break;
     case "askQuestion":
-      if(!["rateSelf","guessOther","reveal","roundEnd"].includes(G.phase)) return;
+      if(!["scoring","reveal","roundEnd"].includes(G.phase)) return;
       if(G.players[idx].questionCards<=0) return;
-      if((G.phase==="rateSelf" || G.phase==="guessOther") && (G.phase==="rateSelf" ? G.roundData.selfDone : G.roundData.guessDone)[idx] !== true) return;
+      if(G.phase==="scoring" && G.roundData.selfDone[idx] !== true) return;
       if(typeof value!=="string" || !value.trim()) return;
       G.players[idx].questionCards--;
       G.roundData.asked.push({ id: Date.now() + Math.random(), from: idx, q: value.trim().slice(0,120), answered:false, resolved:false, deducted:false });
@@ -845,7 +866,11 @@ function handleAction(action, el){
     case "backMenu": cleanupPeer(); closeAllOverlays(); screen="splash"; render(); break;
     case "selectLevel": draft.level=Number(el.dataset.value); render(); break;
     case "selectAvatar": draft.avatar=el.dataset.value; render(); break;
-    case "selectScore": ui.pendingValue=Number(el.dataset.value); render(); break;
+    case "selectScore":
+      if(el.dataset.target==="guess") ui.pendingGuess=Number(el.dataset.value);
+      else ui.pendingSelf=Number(el.dataset.value);
+      render();
+      break;
     case "createRoom": {
       const name=(document.getElementById("nameInput")?.value||"").trim()||"小狐狸";
       if(typeof mqtt==="undefined"){ toast(mqttMsg()); return; }
@@ -918,6 +943,7 @@ function handleAction(action, el){
 
     // 菜单
     case "menuToggle": document.getElementById("menuPanel").classList.toggle("open"); break;
+    case "toggleMusic": toggleMusic(); break;
     case "mExit":
       if(me.inRoom) askConfirm(inGame()?"确定退出当前对局？":"确定退出房间？", ()=>leaveRoom(true));
       break;
@@ -958,10 +984,9 @@ function hostRoll(){
 }
 
 function submitScore(){
-  if(ui.pendingValue==null) return;
-  const stage = G.phase==="rateSelf" ? "submitSelf" : "submitGuess";
-  sendAction(stage, ui.pendingValue);
-  ui.pendingValue=null; ui.submitted=true;
+  if(ui.pendingSelf==null || ui.pendingGuess==null) return;
+  sendAction("submitScores", { self: ui.pendingSelf, guess: ui.pendingGuess });
+  ui.pendingSelf=null; ui.pendingGuess=null; ui.submitted=true;
   render();
 }
 
@@ -1093,8 +1118,7 @@ function stageHTML(){
   switch(G.phase){
     case "roll": return rollHTML();
     case "speak": return speakHTML();
-    case "rateSelf":
-    case "guessOther": return inputHTML();
+    case "scoring": return inputHTML();
     case "reveal": return revealHTML();
     case "roundEnd": return roundEndHTML();
     case "settle": return settleHTML();
@@ -1243,30 +1267,39 @@ function speakHTML(){
 }
 
 function inputHTML(){
-  const isSelf=G.phase==="rateSelf";
-  const done=(isSelf?G.roundData.selfDone:G.roundData.guessDone)[me.index];
+  const done=G.roundData.selfDone[me.index];
   const cur=G.players[me.index];
   const other=G.players[1-me.index];
   const rd=G.roundData;
-  const title=isSelf?"这个问题对你来说的重要程度":"你猜对方：这个问题对TA的重要程度";
-  const sub=isSelf?`${esc(cur.name)}，1–10 分，你打几分？`:`${esc(cur.name)}，你猜「${esc(other.name)}」会打几分（1–10）？`;
   return `<div class="page">
     ${rd.question ? `<div class="round-q"><div class="rq-label">本轮问题</div><div class="rq-text">“${esc(rd.question)}”</div></div>` : ""}
     <div class="card input-card" style="margin-bottom:10px">
-      <div class="input-title">${title}</div>
-      <div class="input-sub">${sub}</div>
-      ${done ? `<div class="waiting-box">你已填好，等对方填完</div>` : `<div class="score-grid">
-        ${Array.from({length:10},(_,k)=>k+1).map(n=>`<button class="score-btn ${ui.pendingValue===n?"sel":""}" data-action="selectScore" data-value="${n}">${n}</button>`).join("")}
-      </div>`}
+      ${done ? `<div class="waiting-box">你已提交，等对方也提交</div>` : `
+        <div class="field">
+          <div class="input-title" style="font-size:16px">这个问题对你来说的重要程度</div>
+          <div class="input-sub">${esc(cur.name)}，1–10 分，你打几分？</div>
+          ${scoreGridHTML("self", ui.pendingSelf)}
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <div class="input-title" style="font-size:16px">你猜对方：这个问题对TA的重要程度</div>
+          <div class="input-sub">${esc(cur.name)}，你猜「${esc(other.name)}」会打几分？</div>
+          ${scoreGridHTML("guess", ui.pendingGuess)}
+        </div>`}
     </div>
     ${askedPanelHTML()}
   </div>`;
 }
 
+function scoreGridHTML(target, selected){
+  return `<div class="score-grid">${Array.from({length:10},(_,k)=>k+1).map(n=>`<button class="score-btn ${selected===n?"sel":""}" data-action="selectScore" data-target="${target}" data-value="${n}">${n}</button>`).join("")}</div>`;
+}
+
 function askedPanelHTML(){
   const asked=G.roundData.asked || [];
+  const myCards=G.players[me.index].questionCards;
+  const label=`提问区 · 整局共 2 张，你剩 ${myCards} 张`;
   if(!asked.length){
-    return `<div class="card asked-card"><div class="field-label">提问区 · 每人 2 张提问卡</div><div class="waiting-box" style="margin:4px 0">还没人提问，打完分后可以用提问卡</div></div>`;
+    return `<div class="card asked-card"><div class="field-label">${label}</div><div class="waiting-box" style="margin:4px 0">还没人提问，提交打分后可以用提问卡</div></div>`;
   }
   const rows=asked.map(a=>{
     const answerer=1-a.from;
@@ -1291,7 +1324,7 @@ function askedPanelHTML(){
       <div class="ai-q">“${esc(a.q)}”</div>
     </div>`;
   }).join("");
-  return `<div class="card asked-card"><div class="field-label">提问区 · 每人 2 张提问卡</div><div class="asked-list">${rows}</div></div>`;
+  return `<div class="card asked-card"><div class="field-label">${label}</div><div class="asked-list">${rows}</div></div>`;
 }
 
 function revealHTML(){
@@ -1415,12 +1448,11 @@ function bottomHTML(){
         return `<div class="hint-mini">等待 ${esc(pName(askerIdx()))} 写下问题</div>`;
       }
       return `<div class="row"><button class="btn block" data-action="speakDone" ${G.speakDone[me.index]?"disabled":""}>${G.speakDone[me.index]?"已聊完，等待对方":"聊完了"}</button></div>`;
-    case "rateSelf":
-    case "guessOther": {
-      const done=(G.phase==="rateSelf"?G.roundData.selfDone:G.roundData.guessDone)[me.index];
+    case "scoring": {
+      const done=G.roundData.selfDone[me.index];
       const cards=G.players[me.index].questionCards;
       if(done) return `<div class="row"><button class="btn ghost" data-action="askQuestion" ${cards<=0?"disabled":""}>${cards<=0?"提问卡已用完":`提问（剩 ${cards} 张）`}</button></div><div class="hint-mini">已提交，等待对方</div>`;
-      return `<div class="row"><button class="btn block" data-action="submitScore" ${ui.pendingValue==null?"disabled":""}>我填好了</button></div>`;
+      return `<div class="row"><button class="btn block" data-action="submitScore" ${(ui.pendingSelf==null||ui.pendingGuess==null)?"disabled":""}>提交打分</button></div>`;
     }
     case "reveal": return `<div class="row"><button class="btn block" data-action="nextFromReveal">下一轮</button></div>${askRowHTML()}`;
     case "roundEnd": return `<div class="row"><button class="btn block" data-action="nextRound">下一轮</button></div>${askRowHTML()}`;
@@ -1459,6 +1491,9 @@ document.addEventListener("keydown", (e)=>{
     handleAction("sendChat", {});
   }
 });
+document.addEventListener("pointerdown", ()=>{
+  if(musicOn && bgmEl() && bgmEl().paused){ applyMusic(); }
+});
 
 // ===================== 启动 =====================
 const dataErrors=validateData();
@@ -1466,6 +1501,7 @@ if(dataErrors.length){
   document.getElementById("errorBox").innerHTML="数据加载失败：\n"+dataErrors.join("\n");
 }
 buildStars();
+applyMusic();
 render();
 </script>
 </body>

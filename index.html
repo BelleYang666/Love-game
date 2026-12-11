@@ -168,6 +168,8 @@
   .word-type.deeptalk{background:rgba(255,255,255,.14);color:var(--ink);}
   .word{font-size:17px;font-weight:700;line-height:1.45;}
   .speak-hint{text-align:center;font-size:13px;color:var(--ink-dim);margin:18px 0 0;line-height:1.6;}
+  .round-ops{display:flex;gap:8px;margin-top:14px;}
+  .round-ops .btn{flex:1;font-size:13px;padding:10px 8px;}
 
   .input-card{text-align:center;}
   .input-title{font-size:19px;font-weight:700;line-height:1.5;margin:2px 0 6px;}
@@ -462,12 +464,13 @@ function calcRoundScore(dice,aGuess,bActual,bGuess,aActual){
   return {aGain:unit.tie,bGain:unit.tie};
 }
 function drawWords(n){
-  const available=WORDS.filter(w=>!G.usedWordIds.includes(w.id));
+  const deeptalk = WORDS.filter(w => w.type === "deeptalk");
+  const available=deeptalk.filter(w=>!G.usedWordIds.includes(w.id));
   let chosen;
   if(available.length>=n){
     chosen=shuffle(available).slice(0,n);
   }else{
-    const all=shuffle(WORDS);
+    const all=shuffle(deeptalk);
     chosen=shuffle(available).slice();
     while(chosen.length<n) chosen.push(all[Math.floor(Math.random()*all.length)]);
   }
@@ -476,7 +479,7 @@ function drawWords(n){
 }
 
 function emptyRoundData(){
-  return { dice:null, words:[], question:null, asked:[], selfScores:[null,null], guesses:[null,null], selfDone:[false,false], guessDone:[false,false], diffs:null, gains:null };
+  return { dice:null, words:[], question:null, asked:[], resetVotes:[false,false], skipVotes:[false,false], selfScores:[null,null], guesses:[null,null], selfDone:[false,false], guessDone:[false,false], diffs:null, gains:null };
 }
 function freshState(code,hostName,hostLevel,hostAvatar){
   return {
@@ -668,12 +671,26 @@ function hostAction(action, value, sender){
       G.roundData.dice=1+Math.floor(Math.random()*4);
       G.roundData.words=drawWords(G.roundData.dice);
       G.speakDone=[false,false];
+      G.roundData.resetVotes=[false,false];
+      G.roundData.skipVotes=[false,false];
       G.phase="speak";
       break;
     case "setQuestion":
       if(G.phase!=="speak" || G.roundData.question!=null || idx!==askerIdx()) return;
       if(typeof value!=="string" || !value.trim()) return;
       G.roundData.question=value.trim().slice(0,120);
+      break;
+    case "voteReset":
+      if(G.phase!=="speak") return;
+      G.roundData.resetVotes[idx]=true;
+      G.roundData.skipVotes[idx]=false;
+      if(G.roundData.resetVotes[0] && G.roundData.resetVotes[1]) doResetRound();
+      break;
+    case "voteSkip":
+      if(G.phase!=="speak") return;
+      G.roundData.skipVotes[idx]=true;
+      G.roundData.resetVotes[idx]=false;
+      if(G.roundData.skipVotes[0] && G.roundData.skipVotes[1]) advanceRound();
       break;
     case "speakDone":
       if(G.phase!=="speak" || G.roundData.question==null) return;
@@ -755,6 +772,14 @@ function hostAction(action, value, sender){
       startGame();
       break;
   }
+}
+
+function doResetRound(){
+  G.roundData.words=drawWords(G.roundData.dice);
+  G.roundData.question=null;
+  G.speakDone=[false,false];
+  G.roundData.resetVotes=[false,false];
+  G.roundData.skipVotes=[false,false];
 }
 
 function doReveal(){
@@ -860,6 +885,8 @@ function handleAction(action, el){
       sendAction("setQuestion", q);
       break;
     }
+    case "voteReset": sendAction("voteReset"); break;
+    case "voteSkip": sendAction("voteSkip"); break;
     case "speakDone": sendAction("speakDone"); ui.submitted=true; render(); break;
     case "submitScore": submitScore(); break;
     case "askQuestion": openAskModal(); break;
@@ -1189,6 +1216,9 @@ function speakHTML(){
   const q=G.roundData.question;
   const mine=G.speakDone[me.index];
   const isAsker=me.index===askerIdx();
+  const rv=G.roundData.resetVotes||[false,false];
+  const sv=G.roundData.skipVotes||[false,false];
+  const rcount=rv.filter(Boolean).length, scount=sv.filter(Boolean).length;
   const qBlock = q==null
     ? (isAsker
         ? `<div class="field q-field"><div class="field-label">抽词的人写下想聊的问题</div>
@@ -1205,6 +1235,10 @@ function speakHTML(){
     </div>
     ${qBlock}
     ${q!=null ? `<p class="speak-hint">${mine?"你已聊完，等对方也聊完":"围绕这些词和问题聊聊吧，聊完点下面"}</p>`:""}
+    <div class="round-ops">
+      <button class="btn small ghost" data-action="voteReset" ${rv[me.index]?"disabled":""}>${rv[me.index]?"已同意重置":"重置本轮"}（${rcount}/2）</button>
+      <button class="btn small ghost" data-action="voteSkip" ${sv[me.index]?"disabled":""}>${sv[me.index]?"已同意跳过":"跳过本轮"}（${scount}/2）</button>
+    </div>
   </div>`;
 }
 

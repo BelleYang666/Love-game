@@ -44,9 +44,11 @@
   #stage{flex:1;overflow-y:auto;overflow-x:hidden;margin:10px 0;scrollbar-width:none;-ms-overflow-style:none;}
   #stage::-webkit-scrollbar{display:none;}
   .page{min-height:100%;display:flex;flex-direction:column;}
-  .page.center{align-items:center;justify-content:center;}
+  .page.center{align-items:center;justify-content:flex-start;padding:14px 0;}
+  .page.center > .card{margin-top:auto;margin-bottom:auto;}
 
   .card{width:100%;background:var(--card);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid var(--card-line);border-radius:var(--radius);padding:22px 18px;box-shadow:0 18px 50px rgba(0,0,0,.28);animation:cardIn .28s ease both;}
+  .page .card + .card{margin-top:10px;}
   @keyframes cardIn{from{opacity:0;transform:translateY(10px);}to{opacity:1;transform:translateY(0);}}
 
   .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:none;border-radius:16px;cursor:pointer;font-family:inherit;font-size:16px;font-weight:700;color:#3a2912;background:linear-gradient(135deg,#ffd98a,#f4b84b);padding:14px 22px;box-shadow:0 8px 22px rgba(244,184,75,.28);transition:transform .12s ease,opacity .2s ease;}
@@ -61,6 +63,22 @@
   .bottombar .row{display:flex;gap:10px;}
   .bottombar .row .btn{flex:1;}
   .hint-mini{text-align:center;font-size:11px;color:rgba(245,241,255,.42);}
+
+  /* chat */
+  .chat-panel{flex-shrink:0;display:flex;flex-direction:column;gap:6px;padding-top:8px;}
+  .chat-panel.hidden{display:none;}
+  .chat-list{max-height:120px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;padding:8px;border-radius:14px;background:rgba(20,16,46,.45);border:1px solid rgba(255,255,255,.08);scrollbar-width:none;}
+  .chat-list::-webkit-scrollbar{display:none;}
+  .chat-empty{font-size:12px;color:rgba(245,241,255,.4);text-align:center;padding:6px 0;}
+  .msg{display:flex;gap:6px;font-size:13px;line-height:1.45;align-items:baseline;}
+  .msg .msg-name{color:var(--gold-soft);font-weight:700;flex-shrink:0;}
+  .msg.me .msg-name{color:#9ee7a8;}
+  .msg .msg-text{color:var(--ink);word-break:break-word;}
+  .chat-input-row{display:flex;gap:8px;}
+  .chat-input{flex:1;min-width:0;background:rgba(255,255,255,.07);border:1px solid var(--card-line);border-radius:14px;color:var(--ink);font-size:14px;font-family:inherit;padding:11px 13px;outline:none;}
+  .chat-input::placeholder{color:rgba(245,241,255,.4);}
+  .chat-send{flex-shrink:0;border:none;border-radius:14px;background:linear-gradient(135deg,#ffd98a,#f4b84b);color:#3a2912;font-family:inherit;font-size:14px;font-weight:700;padding:0 16px;cursor:pointer;}
+  .chat-send:active{transform:scale(.96);}
 
   /* splash */
   .splash{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:space-between;text-align:center;padding:4vh 0 0;}
@@ -266,6 +284,13 @@
     </div>
     <main id="stage"></main>
     <footer id="bottombar" class="bottombar"></footer>
+    <div id="chatPanel" class="chat-panel hidden">
+      <div id="chatList" class="chat-list"></div>
+      <div class="chat-input-row">
+        <input id="chatInput" class="chat-input" maxlength="300" placeholder="发消息…" autocomplete="off">
+        <button class="chat-send" data-action="sendChat">发送</button>
+      </div>
+    </div>
   </div>
   <div id="toast" class="toast"></div>
 
@@ -310,6 +335,8 @@ const LEVEL_CN = { 1: "轻松", 2: "暧昧", 3: "私密" };
 const AVATARS = ['🦊','🐦‍⬛','🐱','🐶','🐰','🐻','🐼','🐨','🐯','🦁','🐷','🐸','🐵','🐥','🦄','🐢','🐙','🦋','🐝','🐳','🦖','🐲','🍓','🍑','🌸','🌙','⭐','🔥','💜','💛'];
 
 function inGame(){ return !!G && GAMEPLAY.includes(G.phase); }
+function askerIdx(){ return (G.round - 1) % 2; }
+function canEvaluate(){ return G && ["rateSelf","guessOther","reveal","roundEnd"].includes(G.phase); }
 
 // ===================== 数据校验 =====================
 function validateData(){
@@ -459,8 +486,9 @@ function freshState(code,hostName,hostLevel,hostAvatar){
       { name:hostName, levelCap:hostLevel, avatar:hostAvatar||"🦊", questionCards:2, ready:false, connected:true },
       { name:"", levelCap:2, avatar:"🐦‍⬛", questionCards:2, ready:false, connected:false }
     ],
-    maxLevel:2, round:1, maxRounds:10, scores:[0,0],
+    maxLevel:2, round:1, maxRounds:5, scores:[0,0],
     roundData:emptyRoundData(), usedWordIds:[], history:[],
+    chat: [],
     isTiebreak:false, loser:null, dareAction:null, dareSwapped:false, speakDone:[false,false]
   };
 }
@@ -586,14 +614,14 @@ function hostAction(action, value, sender){
   const idx=sender; // 0=房主 1=客人
   switch(action){
     case "roll":
-      if(G.phase!=="roll" || idx!==0) return;
+      if(G.phase!=="roll" || idx!==askerIdx()) return;
       G.roundData.dice=1+Math.floor(Math.random()*4);
       G.roundData.words=drawWords(G.roundData.dice);
       G.speakDone=[false,false];
       G.phase="speak";
       break;
     case "setQuestion":
-      if(G.phase!=="speak" || G.roundData.question!=null || idx!==0) return;
+      if(G.phase!=="speak" || G.roundData.question!=null || idx!==askerIdx()) return;
       if(typeof value!=="string" || !value.trim()) return;
       G.roundData.question=value.trim().slice(0,120);
       break;
@@ -620,21 +648,43 @@ function hostAction(action, value, sender){
       if(G.roundData.guessDone[0] && G.roundData.guessDone[1]) doReveal();
       break;
     case "askQuestion":
-      if(G.phase!=="rateSelf" && G.phase!=="guessOther") return;
+      if(!["rateSelf","guessOther","reveal","roundEnd"].includes(G.phase)) return;
       if(G.players[idx].questionCards<=0) return;
-      if((G.phase==="rateSelf" ? G.roundData.selfDone : G.roundData.guessDone)[idx] !== true) return;
+      if((G.phase==="rateSelf" || G.phase==="guessOther") && (G.phase==="rateSelf" ? G.roundData.selfDone : G.roundData.guessDone)[idx] !== true) return;
       if(typeof value!=="string" || !value.trim()) return;
       G.players[idx].questionCards--;
-      G.roundData.asked.push({ id: Date.now() + Math.random(), from: idx, q: value.trim().slice(0,120), deducted: false });
+      G.roundData.asked.push({ id: Date.now() + Math.random(), from: idx, q: value.trim().slice(0,120), answered:false, resolved:false, deducted:false });
       break;
+    case "answerQuestion": {
+      if(!canEvaluate()) return;
+      const item=G.roundData.asked.find(a => !a.answered && String(a.id)===String(value));
+      if(!item || idx !== (1-item.from)) return;
+      item.answered=true;
+      break;
+    }
     case "deduct": {
-      if(G.phase!=="rateSelf" && G.phase!=="guessOther") return;
-      const item=G.roundData.asked.find(a => a.from===idx && !a.deducted && String(a.id)===String(value));
+      if(!canEvaluate()) return;
+      const item=G.roundData.asked.find(a => a.from===idx && a.answered && !a.resolved && String(a.id)===String(value));
       if(!item) return;
+      item.resolved=true;
       item.deducted=true;
       G.scores[1-idx]-=1;
       break;
     }
+    case "noDeduct": {
+      if(!canEvaluate()) return;
+      const item=G.roundData.asked.find(a => a.from===idx && a.answered && !a.resolved && String(a.id)===String(value));
+      if(!item) return;
+      item.resolved=true;
+      item.deducted=false;
+      break;
+    }
+    case "chat":
+      if(typeof value!=="string" || !value.trim()) return;
+      G.chat = G.chat || [];
+      G.chat.push({ from: idx, text: value.trim().slice(0,300), at: Date.now() });
+      if(G.chat.length > 200) G.chat.splice(0, G.chat.length - 200);
+      break;
     case "nextFromReveal":
       if(G.phase==="reveal") G.phase="roundEnd";
       break;
@@ -770,7 +820,17 @@ function handleAction(action, el){
       sendAction("askQuestion", q);
       break;
     }
+    case "answerQuestion": sendAction("answerQuestion", el.dataset.id); break;
     case "deduct": sendAction("deduct", el.dataset.id); break;
+    case "noDeduct": sendAction("noDeduct", el.dataset.id); break;
+    case "sendChat": {
+      const input=document.getElementById("chatInput");
+      const text=(input?.value||"").trim();
+      if(!text) return;
+      sendAction("chat", text);
+      if(input) input.value="";
+      break;
+    }
     case "nextFromReveal": sendAction("nextFromReveal"); break;
     case "nextRound": sendAction("nextRound"); break;
     case "drawDare": sendAction("drawDare"); break;
@@ -802,7 +862,7 @@ function fallbackCopy(code){
 }
 
 function hostRoll(){
-  if(me.role!=="host") return;
+  if(me.index!==askerIdx()) return;
   if(G.phase!=="roll") return;
   ui.rolling=true; ui.diceShown=1+Math.floor(Math.random()*4);
   render(); sfxDice();
@@ -816,7 +876,7 @@ function hostRoll(){
   setTimeout(()=>{
     clearInterval(iv);
     ui.rolling=false; ui.diceShown=null;
-    hostAction("roll",null,0); broadcast(); render();
+    sendAction("roll");
   },1050);
 }
 
@@ -898,7 +958,21 @@ function render(){
   stage.innerHTML=stageHTML();
   document.getElementById("bottombar").innerHTML=bottomHTML();
   updateMenu();
+  renderChat();
   document.getElementById("menuPanel").classList.remove("open");
+}
+
+function renderChat(){
+  const panel=document.getElementById("chatPanel");
+  const show = me.inRoom && G && (G.phase==="lobby" || inGame());
+  panel.classList.toggle("hidden", !show);
+  if(!show) return;
+  const list=document.getElementById("chatList");
+  const msgs=(G.chat||[]).slice(-40);
+  list.innerHTML = msgs.length
+    ? msgs.map(m=>`<div class="msg ${m.from===me.index?"me":""}"><span class="msg-name">${m.from===me.index?"我":esc(pName(m.from))}</span><span class="msg-text">${esc(m.text)}</span></div>`).join("")
+    : `<div class="chat-empty">还没有消息，聊两句吧</div>`;
+  list.scrollTop=list.scrollHeight;
 }
 
 function updateMenu(){
@@ -957,7 +1031,7 @@ function splashHTML(){
   return `<div class="splash">
     <div class="brand">
       <h1 class="title">今晚，聊聊我们</h1>
-      <p class="subtitle">创建房间，邀请对方一起玩<br>10 轮真心话，猜猜对方有多懂你</p>
+      <p class="subtitle">创建房间，邀请对方一起玩<br>5 轮真心话，猜猜对方有多懂你</p>
       <div class="splash-btns">
         <button class="btn big" data-action="goCreate">创建房间</button>
         <button class="btn big ghost" data-action="goJoin">加入房间</button>
@@ -1023,14 +1097,14 @@ function lobbyHTML(){
         <button class="btn block" data-action="ready" ${myReady?"disabled":""}>${myReady?"已准备":"准备好了"}</button>
         <button class="btn ghost block" data-action="mMenu">退出房间</button>
       </div>
-      <details class="rules">
+      <details class="rules" open>
         <summary>游戏规则</summary>
         <ol>
-          <li>共 10 轮。房主掷 1–4 的骰子，掷到几就抽几个词。</li>
-          <li>抽词的人围绕这些词写下想聊的问题，确认后一起讨论。</li>
+          <li>共 5 轮。双方轮流掷 1–4 的骰子，掷到几就抽几个词。</li>
+          <li>本轮掷骰子的人围绕这些词写下想聊的问题，下一轮换另一个人提问。</li>
           <li>各自隐藏打「重要程度」1–10 分，再猜对方的分数，猜得更准者得分（1–2 词 +1 分，3–4 词 +2 分）。</li>
-          <li>每人 2 张提问卡，打完分后随时可用；对方答得不满意可扣 1 分。</li>
-          <li>10 轮后积分低者抽一次大冒险；平分则加一轮决胜。</li>
+          <li>每人 2 张提问卡，打完分后随时可用；对方回答后可选择扣 1 分或不扣分。</li>
+          <li>5 轮后积分低者抽一次大冒险；平分则加一轮决胜。</li>
         </ol>
       </details>
     </div>
@@ -1039,10 +1113,10 @@ function lobbyHTML(){
 
 function rollHTML(){
   const d=G.roundData.dice;
-  const isHost=me.role==="host";
+  const isAsker=me.index===askerIdx();
   return `<div class="page center">
     <div class="card roll-card">
-      <div class="prompt">${isHost?"掷出 1–4，就抽几个词":`等待 ${esc(pName(0))} 掷骰子…`}</div>
+      <div class="prompt">${isAsker?"轮到你了，掷出 1–4 就抽几个词":`等待 ${esc(pName(askerIdx()))} 掷骰子…`}</div>
       <div class="dice-wrap">
         <div class="dice ${ui.rolling?"rolling":""}">
           ${ui.rolling?`<span id="diceNum">${ui.diceShown||"?"}</span>`:(d?pipsHTML(d):`<span>?</span>`)}
@@ -1064,15 +1138,15 @@ function speakHTML(){
   const multi=words.length>=3;
   const q=G.roundData.question;
   const mine=G.speakDone[me.index];
-  const isHost=me.role==="host";
+  const isAsker=me.index===askerIdx();
   const qBlock = q==null
-    ? (isHost
+    ? (isAsker
         ? `<div class="field q-field"><div class="field-label">抽词的人写下想聊的问题</div>
              <div class="input-wrap"><textarea id="qInput" maxlength="120" placeholder="围绕这些词，你最想问对方什么？"></textarea></div></div>`
-        : `<div class="waiting-box">等待 ${esc(pName(0))} 写下问题…</div>`)
+        : `<div class="waiting-box">等待 ${esc(pName(askerIdx()))} 写下问题…</div>`)
     : `<div class="round-q"><div class="rq-label">本轮问题</div><div class="rq-text">“${esc(q)}”</div></div>`;
   return `<div class="page">
-    <div class="speak-head">${esc(pName(0))} 掷出了 ${G.roundData.dice}，本轮 ${words.length} 个词</div>
+    <div class="speak-head">${esc(pName(askerIdx()))} 掷出了 ${G.roundData.dice}，本轮 ${words.length} 个词</div>
     <div class="words-grid ${multi?"multi":""}">
       ${words.map((w,i)=>`<div class="word-card" style="animation-delay:${i*90}ms">
         <span class="word-type ${w.type}">${TYPE_LABEL[w.type]||w.type}</span>
@@ -1090,18 +1164,8 @@ function inputHTML(){
   const cur=G.players[me.index];
   const other=G.players[1-me.index];
   const rd=G.roundData;
-  const askedHTML = rd.asked.length
-    ? `<div class="asked-list">${rd.asked.map(a=>`
-        <div class="asked-item">
-          <div class="ai-top">
-            <span class="ai-from">${esc(G.players[a.from].name)} 提问</span>
-            ${a.deducted ? `<span class="ai-done">已扣 1 分</span>` : (a.from===me.index ? `<button class="btn small ghost" data-action="deduct" data-id="${a.id}">不满意，扣 1 分</button>` : "")}
-          </div>
-          <div class="ai-q">“${esc(a.q)}”</div>
-        </div>`).join("")}</div>`
-    : `<div class="waiting-box" style="margin:4px 0">还没人提问，打完分后可以用提问卡</div>`;
-  const title=isSelf?"重要程度":"猜对方的重要程度";
-  const sub=isSelf?`${esc(cur.name)}，你给本轮话题打几分（1–10）？`:`${esc(cur.name)}，你猜「${esc(other.name)}」会打几分（1–10）？`;
+  const title=isSelf?"这个问题对你来说的重要程度":"你猜对方：这个问题对TA的重要程度";
+  const sub=isSelf?`${esc(cur.name)}，1–10 分，你打几分？`:`${esc(cur.name)}，你猜「${esc(other.name)}」会打几分（1–10）？`;
   return `<div class="page">
     ${rd.question ? `<div class="round-q"><div class="rq-label">本轮问题</div><div class="rq-text">“${esc(rd.question)}”</div></div>` : ""}
     <div class="card input-card" style="margin-bottom:10px">
@@ -1111,11 +1175,39 @@ function inputHTML(){
         ${Array.from({length:10},(_,k)=>k+1).map(n=>`<button class="score-btn ${ui.pendingValue===n?"sel":""}" data-action="selectScore" data-value="${n}">${n}</button>`).join("")}
       </div>`}
     </div>
-    <div class="card asked-card">
-      <div class="field-label">提问区 · 每人 2 张提问卡</div>
-      ${askedHTML}
-    </div>
+    ${askedPanelHTML()}
   </div>`;
+}
+
+function askedPanelHTML(){
+  const asked=G.roundData.asked || [];
+  if(!asked.length){
+    return `<div class="card asked-card"><div class="field-label">提问区 · 每人 2 张提问卡</div><div class="waiting-box" style="margin:4px 0">还没人提问，打完分后可以用提问卡</div></div>`;
+  }
+  const rows=asked.map(a=>{
+    const answerer=1-a.from;
+    let status;
+    if(a.resolved){
+      status=`<span class="ai-done">${a.deducted?"已扣 1 分":"未扣分"}</span>`;
+    }else if(a.answered){
+      if(me.index===a.from){
+        status=`<span class="ai-actions"><button class="btn small ghost" data-action="noDeduct" data-id="${a.id}">不扣分</button><button class="btn small" data-action="deduct" data-id="${a.id}">不满意，扣 1 分</button></span>`;
+      }else{
+        status=`<span class="ai-wait">等对方评价</span>`;
+      }
+    }else{
+      if(me.index===answerer){
+        status=`<button class="btn small ghost" data-action="answerQuestion" data-id="${a.id}">我已回答</button>`;
+      }else{
+        status=`<span class="ai-wait">等待回答</span>`;
+      }
+    }
+    return `<div class="asked-item">
+      <div class="ai-top"><span class="ai-from">${esc(G.players[a.from].name)} 提问</span>${status}</div>
+      <div class="ai-q">“${esc(a.q)}”</div>
+    </div>`;
+  }).join("");
+  return `<div class="card asked-card"><div class="field-label">提问区 · 每人 2 张提问卡</div><div class="asked-list">${rows}</div></div>`;
 }
 
 function revealHTML(){
@@ -1133,7 +1225,7 @@ function revealHTML(){
   if(da<db) main=`本轮 ${esc(pName(0))} 猜得更准 +${rd.gains.aGain} 分`;
   else if(db<da) main=`本轮 ${esc(pName(1))} 猜得更准 +${rd.gains.bGain} 分`;
   else main=`本轮平局，各 +${rd.gains.aGain} 分`;
-  return `<div class="page center">
+  return `<div class="page">
     <div class="card reveal-card">
       <h3>本轮揭晓</h3>
       <p class="reveal-sub">先看实际分，再看猜测分</p>
@@ -1150,6 +1242,7 @@ function revealHTML(){
         <div class="rb-sub">${esc(pName(0))} 猜差 ${da} · ${esc(pName(1))} 猜差 ${db}</div>
       </div>
     </div>
+    ${askedPanelHTML()}
   </div>`;
 }
 
@@ -1159,11 +1252,11 @@ function roundEndHTML(){
   if(rd.diffs[0]<rd.diffs[1]) line=`${esc(pName(0))} 这一轮猜得更准`;
   else if(rd.diffs[1]<rd.diffs[0]) line=`${esc(pName(1))} 这一轮猜得更准`;
   else line="这一轮打平";
-  return `<div class="page center"><div class="card">
+  return `<div class="page"><div class="card">
     <h3 class="center-title">本轮结果</h3>
     <p class="muted-p">${line} · 猜差 ${rd.diffs[0]} : ${rd.diffs[1]}</p>
     ${scoreBarsHTML()}
-  </div></div>`;
+  </div>${askedPanelHTML()}</div>`;
 }
 function scoreBarsHTML(){
   const max=Math.max(G.scores[0],G.scores[1],1);
@@ -1179,7 +1272,7 @@ function scoreBarsHTML(){
 function settleHTML(){
   const loser=G.loser;
   return `<div class="page center"><div class="card">
-    <h3 class="center-title">${G.isTiebreak?"决胜轮结束":"10 轮结束"}</h3>
+    <h3 class="center-title">${G.isTiebreak?"决胜轮结束":"5 轮结束"}</h3>
     ${scoreBarsHTML()}
     <p class="muted-p">积分较低的是 <span class="loser-hl">${esc(pName(loser))}</span>，要接受一次大冒险</p>
   </div></div>`;
@@ -1219,17 +1312,23 @@ function bestWorst(){
   return {best,worst};
 }
 
+function askRowHTML(){
+  const cards=G.players[me.index].questionCards;
+  if(cards<=0) return "";
+  return `<div class="row"><button class="btn ghost" data-action="askQuestion">提问（剩 ${cards} 张）</button></div>`;
+}
+
 function bottomHTML(){
   if(!me.inRoom || !G) return "";
   switch(G.phase){
     case "lobby": return "";
     case "roll":
-      if(me.role!=="host") return `<div class="hint-mini">等待 ${esc(pName(0))} 掷骰子</div>`;
+      if(me.index!==askerIdx()) return `<div class="hint-mini">等待 ${esc(pName(askerIdx()))} 掷骰子</div>`;
       return `<div class="row"><button class="btn block" data-action="roll" ${ui.rolling?"disabled":""}>掷骰子</button></div>`;
     case "speak":
       if(G.roundData.question==null){
-        if(me.role==="host") return `<div class="row"><button class="btn block" data-action="setQuestion">确认问题</button></div>`;
-        return `<div class="hint-mini">等待 ${esc(pName(0))} 写下问题</div>`;
+        if(me.index===askerIdx()) return `<div class="row"><button class="btn block" data-action="setQuestion">确认问题</button></div>`;
+        return `<div class="hint-mini">等待 ${esc(pName(askerIdx()))} 写下问题</div>`;
       }
       return `<div class="row"><button class="btn block" data-action="speakDone" ${G.speakDone[me.index]?"disabled":""}>${G.speakDone[me.index]?"已聊完，等待对方":"聊完了"}</button></div>`;
     case "rateSelf":
@@ -1239,8 +1338,8 @@ function bottomHTML(){
       if(done) return `<div class="row"><button class="btn ghost" data-action="askQuestion" ${cards<=0?"disabled":""}>${cards<=0?"提问卡已用完":`提问（剩 ${cards} 张）`}</button></div><div class="hint-mini">已提交，等待对方</div>`;
       return `<div class="row"><button class="btn block" data-action="submitScore" ${ui.pendingValue==null?"disabled":""}>我填好了</button></div>`;
     }
-    case "reveal": return `<div class="row"><button class="btn block" data-action="nextFromReveal">下一轮</button></div>`;
-    case "roundEnd": return `<div class="row"><button class="btn block" data-action="nextRound">下一轮</button></div>`;
+    case "reveal": return `<div class="row"><button class="btn block" data-action="nextFromReveal">下一轮</button></div>${askRowHTML()}`;
+    case "roundEnd": return `<div class="row"><button class="btn block" data-action="nextRound">下一轮</button></div>${askRowHTML()}`;
     case "settle": return `<div class="row"><button class="btn block" data-action="drawDare">抽取大冒险</button></div>`;
     case "dare": {
       if(me.index!==G.loser) return `<div class="hint-mini">等待 ${esc(pName(G.loser))} 完成大冒险</div>`;
@@ -1269,6 +1368,12 @@ document.addEventListener("input", (e)=>{
   if(!e.target || !e.target.id) return;
   if(e.target.id==="nameInput") draft.name=e.target.value;
   if(e.target.id==="codeInput") draft.code=e.target.value;
+});
+document.addEventListener("keydown", (e)=>{
+  if(e.target && e.target.id==="chatInput" && e.key==="Enter"){
+    e.preventDefault();
+    handleAction("sendChat", {});
+  }
 });
 
 // ===================== 启动 =====================

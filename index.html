@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>聊完大干一场</title>
+<title>今晚，聊聊我们</title>
 <style>
   :root{
     --bg1:#171433; --bg2:#2b2258; --bg3:#3b2b6d;
@@ -561,8 +561,12 @@ function connectBroker(i){
     clearTimeout(failTimer);
     const cb = mqttCb; mqttCb = null;
     if(cb) cb();
-    if(me.inRoom && me.role === "guest") publish("lovegame/" + me.code + "/host", { t: "sync" });
-    if(me.inRoom && me.role === "host" && G) broadcast();
+    setTimeout(()=>{
+      if(me.inRoom){
+        if(me.role === "guest") publish("lovegame/" + me.code + "/host", { t: "sync" });
+        else if(me.role === "host" && G) broadcast();
+      }
+    }, 500);
   });
   c.on("message", (topic, payload)=>{
     let m; try{ m = JSON.parse(payload.toString()); }catch(e){ return; }
@@ -622,12 +626,11 @@ function onHostMessage(m){
     if(m.levelCap) G.players[1].levelCap=Number(m.levelCap)||2;
     if(m.avatar) G.players[1].avatar=m.avatar;
     maybeStart();
-    broadcast();
-    render();
   }
   if(m.t==="action") hostAction(m.action, m.value, 1);
   if(m.t==="bye"){ G.players[1].connected=false; G.players[1].ready=false; }
   broadcast();
+  render();
 }
 
 function onGuestMessage(m){
